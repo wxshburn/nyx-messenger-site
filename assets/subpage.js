@@ -171,4 +171,18 @@
       location.href = location.pathname.replace(/^\/(ru|en)(?=\/|$)/, "/" + target);
     });
   }
+
+  // 5. Contact Email Clipboard Copy
+  const copyEmailBtn = document.getElementById("copyEmail");
+  if (copyEmailBtn && navigator.clipboard) {
+    const isEn = document.documentElement.lang === "en";
+    const origLabel = copyEmailBtn.textContent;
+    copyEmailBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText("nyx.messenger@gmail.com");
+        copyEmailBtn.textContent = isEn ? "Copied!" : "Скопировано!";
+        setTimeout(() => { copyEmailBtn.textContent = origLabel; }, 1800);
+      } catch (_e) {}
+    });
+  }
 })();
