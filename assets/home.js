@@ -200,66 +200,294 @@ document.querySelectorAll(".platform-option").forEach(button=>button.addEventLis
 (()=>{
  const pl=document.getElementById("player"); if(!pl)return;
  const audio=document.getElementById("localAudio"), picker=document.getElementById("musicFiles");
- const fill=document.getElementById("fill"), current=document.getElementById("tcur"), duration=document.getElementById("tdur"), scrub=document.getElementById("scrub");
+ const fill=document.getElementById("fill"), curEl=document.getElementById("tcur"), durEl=document.getElementById("tdur"), scrub=document.getElementById("scrub"), bar=document.getElementById("bar");
  const title=document.getElementById("trackTitle"), islandTitle=document.getElementById("islandTrack"), meta=document.getElementById("trackMeta"), type=document.getElementById("audioType");
- const playButtons=[document.getElementById("pp")];
+ const playButtons=[document.getElementById("pp")].filter(Boolean);
  const prev=document.getElementById("prevTrack"), next=document.getElementById("nextTrack"), cover=document.getElementById("audioCover"), list=document.getElementById("playlist");
- let tracks=[], index=-1, coverUrl=null;
- const fmt=v=>{if(!Number.isFinite(v))return "0:00";return Math.floor(v/60)+":"+String(Math.floor(v%60)).padStart(2,"0");};
- function paint(){const has=index>=0&&tracks[index];const playing=!audio.paused&&!audio.ended;pl.classList.toggle("playing",playing);
-  playButtons.forEach(b=>{b.disabled=!has;b.innerHTML=playing?'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>':'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7z"/></svg>';});
-  prev.disabled=!has;next.disabled=!has;
-  title.textContent=has?tracks[index].name:"Выбери свою музыку"; islandTitle.textContent=has?tracks[index].name:"Трек не выбран";
-  meta.textContent=has?"Локальный файл · NYX":"Локальное воспроизведение · NYX"; type.textContent=has?(tracks[index].file.name.split(".").pop()||"AUDIO").toUpperCase():"MP3";
-  if(!has){cover.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/></svg>';}
-  else if(tracks[index].cover){cover.innerHTML='';const img=document.createElement('img');img.alt='Обложка трека';img.src=tracks[index].cover;cover.appendChild(img);}
-  else{cover.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/></svg>';}
-  list.innerHTML="";
-  if(!tracks.length){list.innerHTML='<div class="music-hint">Добавь один или несколько аудиофайлов, чтобы начать.</div>';return;}
-  tracks.forEach((track,i)=>{const b=document.createElement("button");b.type="button";b.className=i===index?"active":"";b.textContent=(i===index?"♫  ":"")+track.name;b.addEventListener("click",()=>load(i,true));list.appendChild(b);});
- }
- async function readEmbeddedCover(file){
-  try{
-   const head=await file.slice(0,10).arrayBuffer(), h=new Uint8Array(head);
-   if(h.length<10||String.fromCharCode(...h.slice(0,3))!=="ID3")return null;
-   const tagSize=(h[6]<<21)|(h[7]<<14)|(h[8]<<7)|h[9];
-   const data=new Uint8Array(await file.slice(10,Math.min(file.size,10+tagSize)).arrayBuffer());
-   let pos=0;
-   while(pos+10<=data.length){
-    const id=String.fromCharCode(...data.slice(pos,pos+4));
-    if(!/^[A-Z0-9]{4}$/.test(id))break;
-    const size=(data[pos+4]<<24)|(data[pos+5]<<16)|(data[pos+6]<<8)|data[pos+7];
-    if(size<=0||pos+10+size>data.length)break;
-    if(id==="APIC"){
-     const frame=data.slice(pos+10,pos+10+size);let k=1;
-     while(k<frame.length&&frame[k]!==0)k++;
-     const mime=new TextDecoder().decode(frame.slice(1,k))||"image/jpeg";k++;
-     if(k>=frame.length)break;k++; // picture type
-     const enc=frame[0];
-     if(enc===1||enc===2){while(k+1<frame.length&&(frame[k]!==0||frame[k+1]!==0))k+=2;k+=2;}
-     else{while(k<frame.length&&frame[k]!==0)k++;k++;}
-     if(k<frame.length)return URL.createObjectURL(new Blob([frame.slice(k)],{type:mime}));
-    }
-    pos+=10+size;
-   }
-  }catch(_e){}
+ const isEn=document.documentElement.lang==="en";
+ const PLAY_SVG='<svg class="icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 5.4a1.2 1.2 0 0 1 1.83-1.02l10.6 6.6a1.2 1.2 0 0 1 0 2.04l-10.6 6.6A1.2 1.2 0 0 1 7.5 18.6Z"/></svg>';
+ const PAUSE_SVG='<svg class="icon-pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="5" width="3.8" height="14" rx="1.4"/><rect x="13.7" y="5" width="3.8" height="14" rx="1.4"/></svg>';
+ const DISC_SVG='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/><path d="M12 3v2"/></svg>';
+ let tracks=[], index=-1;
+ const fmt=v=>{if(!Number.isFinite(v)||v<0)return "0:00";return Math.floor(v/60)+":"+String(Math.floor(v%60)).padStart(2,"0");};
+
+ // --- Multi-format embedded cover art extractor (MP3 ID3v2.2/2.3/2.4, FLAC, M4A/MP4, OGG/Opus) ---
+ function sniffImageMime(bytes){
+  if(!bytes||bytes.length<12)return null;
+  const maxScan=Math.min(bytes.length-12,64);
+  for(let off=0;off<=maxScan;off++){
+   if(bytes[off]===0xFF&&bytes[off+1]===0xD8&&bytes[off+2]===0xFF)return {mime:"image/jpeg",offset:off};
+   if(bytes[off]===0x89&&bytes[off+1]===0x50&&bytes[off+2]===0x4E&&bytes[off+3]===0x47)return {mime:"image/png",offset:off};
+   if(bytes[off]===0x47&&bytes[off+1]===0x49&&bytes[off+2]===0x46&&bytes[off+3]===0x38)return {mime:"image/gif",offset:off};
+   if(bytes[off]===0x52&&bytes[off+1]===0x49&&bytes[off+2]===0x46&&bytes[off+3]===0x46&&bytes[off+8]===0x57&&bytes[off+9]===0x45&&bytes[off+10]===0x42&&bytes[off+11]===0x50)return {mime:"image/webp",offset:off};
+  }
   return null;
  }
+ function makeCoverUrl(rawBytes,hintMime){
+  const sniff=sniffImageMime(rawBytes);
+  if(!sniff)return null;
+  const imgData=sniff.offset?rawBytes.subarray(sniff.offset):rawBytes;
+  const mime=sniff.mime||(hintMime&&hintMime.includes("/")?hintMime:"image/jpeg");
+  return URL.createObjectURL(new Blob([imgData],{type:mime}));
+ }
+ function deunsync(bytes){
+  const out=new Uint8Array(bytes.length);let j=0;
+  for(let i=0;i<bytes.length;i++){
+   out[j++]=bytes[i];
+   if(bytes[i]===0xFF&&i+1<bytes.length&&bytes[i+1]===0x00)i++;
+  }
+  return out.subarray(0,j);
+ }
+ function readU32(b,o){return ((b[o]<<24)|(b[o+1]<<16)|(b[o+2]<<8)|b[o+3])>>>0;}
+ function readSynchsafe(b,o){return (((b[o]&0x7F)<<21)|((b[o+1]&0x7F)<<14)|((b[o+2]&0x7F)<<7)|(b[o+3]&0x7F))>>>0;}
+ function ascii(b,s,e){let r="";for(let i=s;i<e;i++)r+=String.fromCharCode(b[i]);return r;}
+
+ async function extractID3Cover(file){
+  const h=new Uint8Array(await file.slice(0,10).arrayBuffer());
+  if(h.length<10||ascii(h,0,3)!=="ID3")return null;
+  const ver=h[3], flags=h[5];
+  const tagSize=readSynchsafe(h,6);
+  const readEnd=Math.min(file.size,10+Math.min(tagSize,24*1024*1024));
+  let data=new Uint8Array(await file.slice(10,readEnd).arrayBuffer());
+  if((flags&0x80)&&ver<4)data=deunsync(data);
+  let pos=0;
+  if(flags&0x40){
+   if(pos+4>data.length)return null;
+   const extSize=ver>=4?readSynchsafe(data,pos):readU32(data,pos)+4;
+   pos+=extSize;
+  }
+  if(ver===2){
+   while(pos+6<=data.length){
+    const id=ascii(data,pos,pos+3);
+    if(!/^[A-Z0-9]{3}$/.test(id))break;
+    const size=(data[pos+3]<<16)|(data[pos+4]<<8)|data[pos+5];
+    if(size<=0||pos+6+size>data.length)break;
+    if(id==="PIC"){
+     const f=data.subarray(pos+6,pos+6+size);
+     const enc=f[0]; let k=5;
+     if(enc===1||enc===2){while(k+1<f.length&&(f[k]!==0||f[k+1]!==0))k+=2;k+=2;}
+     else{while(k<f.length&&f[k]!==0)k++;k++;}
+     const url=makeCoverUrl(f.subarray(k),ascii(f,1,4)==="PNG"?"image/png":"image/jpeg");
+     if(url)return url;
+    }
+    pos+=6+size;
+   }
+   return null;
+  }
+  while(pos+10<=data.length){
+   const id=ascii(data,pos,pos+4);
+   if(!/^[A-Z0-9]{4}$/.test(id))break;
+   let size=ver>=4?readSynchsafe(data,pos+4):readU32(data,pos+4);
+   if(ver>=4&&(size<=0||pos+10+size>data.length)){
+    const alt=readU32(data,pos+4);
+    if(alt>0&&pos+10+alt<=data.length)size=alt;
+   }
+   if(size<=0||pos+10+size>data.length)break;
+   const fFlags=data[pos+9];
+   if(id==="APIC"){
+    let f=data.subarray(pos+10,pos+10+size);
+    if(ver>=4&&((flags&0x80)||(fFlags&0x02)))f=deunsync(f);
+    let k=(ver>=4&&(fFlags&0x01))?4:0;
+    const enc=f[k++];
+    const mimeStart=k;
+    while(k<f.length&&f[k]!==0)k++;
+    const mime=ascii(f,mimeStart,k)||"image/jpeg";
+    k+=2; // null + picture type
+    if(enc===1||enc===2){while(k+1<f.length&&(f[k]!==0||f[k+1]!==0))k+=2;k+=2;}
+    else{while(k<f.length&&f[k]!==0)k++;k++;}
+    const url=makeCoverUrl(f.subarray(k),mime);
+    if(url)return url;
+   }
+   pos+=10+size;
+  }
+  return null;
+ }
+
+ function parseFlacPictureBlock(b){
+  if(b.length<32)return null;
+  let k=4; // skip picture type
+  const mimeLen=readU32(b,k);k+=4;
+  if(k+mimeLen+4>b.length)return null;
+  const mime=ascii(b,k,k+mimeLen);k+=mimeLen;
+  const descLen=readU32(b,k);k+=4+descLen+16; // desc + w/h/depth/colors
+  if(k+4>b.length)return null;
+  const dataLen=readU32(b,k);k+=4;
+  if(dataLen<=0||k+dataLen>b.length)return null;
+  return makeCoverUrl(b.subarray(k,k+dataLen),mime);
+ }
+
+ async function extractFlacCover(file){
+  const head=new Uint8Array(await file.slice(0,4).arrayBuffer());
+  if(ascii(head,0,4)!=="fLaC")return null;
+  let pos=4;
+  while(pos+4<=file.size){
+   const bh=new Uint8Array(await file.slice(pos,pos+4).arrayBuffer());
+   const isLast=(bh[0]&0x80)!==0, bType=bh[0]&0x7F;
+   const len=(bh[1]<<16)|(bh[2]<<8)|bh[3];
+   pos+=4;
+   if(bType===6&&len>0&&len<24*1024*1024){
+    const block=new Uint8Array(await file.slice(pos,pos+len).arrayBuffer());
+    const url=parseFlacPictureBlock(block);
+    if(url)return url;
+   }
+   pos+=len;
+   if(isLast)break;
+  }
+  return null;
+ }
+
+ async function extractMp4Cover(file){
+  const head=new Uint8Array(await file.slice(0,12).arrayBuffer());
+  if(head.length<12||ascii(head,4,8)!=="ftyp")return null;
+  async function findBox(start,end,target){
+   let pos=start;
+   while(pos+8<=end){
+    const bh=new Uint8Array(await file.slice(pos,pos+16).arrayBuffer());
+    let size=readU32(bh,0), hdr=8;
+    const name=ascii(bh,4,8);
+    if(size===1&&bh.length>=16){size=readU32(bh,8)*4294967296+readU32(bh,12);hdr=16;}
+    else if(size===0)size=end-pos;
+    if(size<hdr||pos+size>end)break;
+    if(name===target)return {start:pos+hdr,end:pos+size};
+    pos+=size;
+   }
+   return null;
+  }
+  const moov=await findBox(0,file.size,"moov"); if(!moov)return null;
+  const udta=await findBox(moov.start,moov.end,"udta"); if(!udta)return null;
+  const meta=await findBox(udta.start,udta.end,"meta"); if(!meta)return null;
+  const ilst=await findBox(meta.start+4,meta.end,"ilst"); if(!ilst)return null;
+  const covr=await findBox(ilst.start,ilst.end,"covr"); if(!covr)return null;
+  const dataBox=await findBox(covr.start,covr.end,"data"); if(!dataBox||dataBox.end-dataBox.start<=8)return null;
+  const raw=new Uint8Array(await file.slice(dataBox.start+8,Math.min(dataBox.end,dataBox.start+24*1024*1024)).arrayBuffer());
+  return makeCoverUrl(raw,"image/jpeg");
+ }
+
+ async function extractOggCover(file){
+  const chunk=new Uint8Array(await file.slice(0,Math.min(file.size,1024*1024)).arrayBuffer());
+  if(chunk.length<32||ascii(chunk,0,4)!=="OggS")return null;
+  const marker="METADATA_BLOCK_PICTURE=";
+  const txt=new TextDecoder("latin1").decode(chunk);
+  const idx=txt.indexOf(marker);
+  if(idx===-1)return null;
+  let end=idx+marker.length;
+  while(end<txt.length&&/[A-Za-z0-9+/=]/.test(txt[end]))end++;
+  const b64=txt.slice(idx+marker.length,end);
+  if(b64.length<44)return null;
+  try{
+   const bin=atob(b64);
+   const bytes=new Uint8Array(bin.length);
+   for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+   return parseFlacPictureBlock(bytes);
+  }catch(_e){return null;}
+ }
+
+ async function readEmbeddedCover(file){
+  try{
+   let url=await extractID3Cover(file);
+   if(url)return url;
+   url=await extractFlacCover(file);
+   if(url)return url;
+   url=await extractMp4Cover(file);
+   if(url)return url;
+   url=await extractOggCover(file);
+   if(url)return url;
+  }catch(_e){}
+  if(window.jsmediatags){
+   return await new Promise(resolve=>{
+    try{
+     window.jsmediatags.read(file,{
+      onSuccess:({tags})=>{
+       const pic=tags&&tags.picture;
+       if(pic&&pic.data){
+        resolve(makeCoverUrl(new Uint8Array(pic.data),pic.format||"image/jpeg"));
+       }else resolve(null);
+      },
+      onError:()=>resolve(null)
+     });
+    }catch(_e){resolve(null);}
+   });
+  }
+  return null;
+ }
+
+ function paint(){
+  const has=index>=0&&Boolean(tracks[index]);
+  const playing=has&&!audio.paused&&!audio.ended;
+  pl.classList.toggle("playing",playing);
+  playButtons.forEach(b=>{b.disabled=!has;b.innerHTML=playing?PAUSE_SVG:PLAY_SVG;});
+  if(prev)prev.disabled=!has;
+  if(next)next.disabled=!has;
+  title.textContent=has?tracks[index].name:(isEn?"Choose your music":"Выбери свою музыку");
+  if(islandTitle)islandTitle.textContent=has?tracks[index].name:(isEn?"No track selected":"Трек не выбран");
+  meta.textContent=has?(isEn?"Local file · NYX":"Локальный файл · NYX"):(isEn?"Local playback · NYX":"Локальное воспроизведение · NYX");
+  type.textContent=has?(tracks[index].file.name.split(".").pop()||"AUDIO").toUpperCase().slice(0,5):"MP3";
+  if(has&&tracks[index].cover){
+   cover.classList.add("has-cover");
+   cover.innerHTML="";
+   const img=document.createElement("img");
+   img.alt=isEn?"Track cover":"Обложка трека";
+   img.src=tracks[index].cover;
+   cover.appendChild(img);
+  }else{
+   cover.classList.remove("has-cover");
+   cover.innerHTML=DISC_SVG;
+  }
+  list.innerHTML="";
+  if(!tracks.length){
+   list.innerHTML='<div class="music-hint">'+(isEn?"Add one or more audio files to get started.":"Добавь один или несколько аудиофайлов, чтобы начать.")+"</div>";
+   return;
+  }
+  tracks.forEach((track,i)=>{
+   const b=document.createElement("button");
+   b.type="button";
+   b.className=i===index?"active":"";
+   b.textContent=(i===index?"♫  ":"")+track.name;
+   b.addEventListener("click",()=>load(i,true));
+   list.appendChild(b);
+  });
+ }
+
+ function revokeAll(){tracks.forEach(t=>{URL.revokeObjectURL(t.url);if(t.cover)URL.revokeObjectURL(t.cover);});}
+ function addFiles(fileList){
+  const chosen=Array.from(fileList||[]).filter(f=>(f.type&&f.type.startsWith("audio/"))||/\.(mp3|wav|flac|m4a|ogg|aac|opus)$/i.test(f.name));
+  if(!chosen.length)return;
+  revokeAll();
+  tracks=chosen.map(file=>({name:file.name.replace(/\.[^.]+$/,""),file,url:URL.createObjectURL(file),cover:null}));
+  tracks.forEach(async (track,i)=>{
+   const art=await readEmbeddedCover(track.file);
+   if(art&&tracks[i]===track){
+    track.cover=art;
+    if(index===i)paint();
+   }
+  });
+  load(0,true);
+ }
  function load(i,autoplay){if(!tracks.length)return;index=(i+tracks.length)%tracks.length;audio.src=tracks[index].url;audio.load();paint();if(autoplay)audio.play().catch(()=>paint());}
- function toggle(){if(index<0)return;if(audio.paused)audio.play().catch(()=>{});else audio.pause();}
+ function toggle(){if(index<0)return;if(audio.paused)audio.play().catch(()=>paint());else audio.pause();}
  playButtons.forEach(b=>b.addEventListener("click",toggle));
- prev.addEventListener("click",()=>{if(index<0||!tracks.length)return;if(audio.currentTime>3){audio.currentTime=0;audio.play().catch(()=>paint());}else{load(index-1,true);}});
- next.addEventListener("click",()=>{if(index<0||!tracks.length)return;load(index+1,true);});
- picker.addEventListener("change",()=>{const chosen=Array.from(picker.files||[]).filter(f=>f.type.startsWith("audio/")||/\.(mp3|wav|flac|m4a|ogg|aac)$/i.test(f.name));if(!chosen.length)return;
-  tracks.forEach(t=>{URL.revokeObjectURL(t.url);if(t.cover)URL.revokeObjectURL(t.cover);});tracks=chosen.map(file=>({name:file.name.replace(/\.[^.]+$/,""),file,url:URL.createObjectURL(file),cover:null}));
-  tracks.forEach(async (track,i)=>{let art=await readEmbeddedCover(track.file);if(!art&&window.jsmediatags){await new Promise(resolve=>window.jsmediatags.read(track.file,{onSuccess:({tags})=>{const pic=tags.picture;if(pic&&pic.data&&pic.format){const bytes=new Uint8Array(pic.data);art=URL.createObjectURL(new Blob([bytes],{type:pic.format}));}},onError:()=>{}}));}if(art){track.cover=art;if(index===i)paint();}});
-  load(0,true);});
- document.getElementById("musicVolume").addEventListener("input",e=>{audio.volume=Number(e.target.value);document.getElementById("volumeValue").textContent=Math.round(audio.volume*100)+"%";});audio.volume=.1;
+ if(prev)prev.addEventListener("click",()=>{if(index<0||!tracks.length)return;if(audio.currentTime>3){audio.currentTime=0;audio.play().catch(()=>paint());}else{load(index-1,true);}});
+ if(next)next.addEventListener("click",()=>{if(index<0||!tracks.length)return;load(index+1,true);});
+ if(picker)picker.addEventListener("change",()=>{addFiles(picker.files);picker.value="";});
+ let dragDepth=0;
+ pl.addEventListener("dragenter",e=>{e.preventDefault();dragDepth++;pl.classList.add("drag-over");});
+ pl.addEventListener("dragover",e=>{e.preventDefault();if(e.dataTransfer)e.dataTransfer.dropEffect="copy";});
+ pl.addEventListener("dragleave",e=>{e.preventDefault();dragDepth=Math.max(0,dragDepth-1);if(dragDepth===0)pl.classList.remove("drag-over");});
+ pl.addEventListener("drop",e=>{e.preventDefault();dragDepth=0;pl.classList.remove("drag-over");if(e.dataTransfer&&e.dataTransfer.files)addFiles(e.dataTransfer.files);});
+ const volInput=document.getElementById("musicVolume"), volVal=document.getElementById("volumeValue");
+ if(volInput){volInput.addEventListener("input",e=>{audio.volume=Number(e.target.value);if(volVal)volVal.textContent=Math.round(audio.volume*100)+"%";});audio.volume=0.1;}
  audio.addEventListener("play",paint);audio.addEventListener("pause",paint);audio.addEventListener("ended",()=>{if(index<tracks.length-1)load(index+1,true);else paint();});
- audio.addEventListener("loadedmetadata",()=>{duration.textContent=fmt(audio.duration);});
- audio.addEventListener("timeupdate",()=>{current.textContent=fmt(audio.currentTime);duration.textContent=fmt(audio.duration);fill.style.width=(audio.duration?audio.currentTime/audio.duration*100:0)+"%";if(scrub)scrub.style.left=(audio.duration?audio.currentTime/audio.duration*100:0)+"%";});
- document.getElementById("bar").addEventListener("click",e=>{if(!Number.isFinite(audio.duration)||!audio.duration)return;const r=e.currentTarget.getBoundingClientRect();audio.currentTime=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width))*audio.duration;});
- window.addEventListener("pagehide",()=>tracks.forEach(t=>{URL.revokeObjectURL(t.url);if(t.cover)URL.revokeObjectURL(t.cover);}));
+ audio.addEventListener("loadedmetadata",()=>{durEl.textContent=fmt(audio.duration);});
+ audio.addEventListener("timeupdate",()=>{curEl.textContent=fmt(audio.currentTime);durEl.textContent=fmt(audio.duration);const pct=audio.duration?audio.currentTime/audio.duration*100:0;fill.style.width=pct+"%";if(scrub)scrub.style.left=pct+"%";});
+ if(bar){
+  let scrubbing=false;
+  const seek=x=>{if(!Number.isFinite(audio.duration)||!audio.duration)return;const r=bar.getBoundingClientRect();audio.currentTime=Math.max(0,Math.min(1,(x-r.left)/r.width))*audio.duration;};
+  bar.addEventListener("pointerdown",e=>{scrubbing=true;if(bar.setPointerCapture)bar.setPointerCapture(e.pointerId);seek(e.clientX);});
+  bar.addEventListener("pointermove",e=>{if(scrubbing)seek(e.clientX);});
+  bar.addEventListener("pointerup",()=>{scrubbing=false;});
+  bar.addEventListener("pointercancel",()=>{scrubbing=false;});
+ }
+ window.addEventListener("pagehide",revokeAll);
  paint();
 })();
 /* Scroll reveals: animate smoothly in both directions with subtle card stagger. */
